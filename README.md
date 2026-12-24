@@ -160,3 +160,37 @@ genpt eval --experiment validity --results-dir ./results --output-dir ./eval_out
 - **AnnaAgent**: dialogue-grounded clinical personas with 0-3 depression and suicide risk grades. The original dialogue files are not redistributed here, while the `--source annaagent` loader and evaluation paths remain ready for compatible local datasets.
 
 Evaluation metrics in `genpt/evaluation/metrics.py` cover exact accuracy, macro-F1, and MAE for Big Five (1-5), Depression (0-3), and Suicide (0-3), plus per-axis accuracy, 4-of-4 type accuracy, and Hamming distance (0-4) for MBTI.
+
+## Citation
+
+If you use GenPT or its stimuli in your research, please cite the ACL 2026 paper:
+
+```bibtex
+@inproceedings{wang-etal-2026-genpt,
+    title = "{G}en{PT}: Beyond Self-Report for Reliable {LLM} Psychometrics via Generative Projective Testing",
+    author = "Wang, Ming  and
+      Wu, Shuang  and
+      Wang, Bixuan  and
+      Lin, Lu  and
+      Chen, Yuxin  and
+      Yang, Xiaocui  and
+      Wang, Daling  and
+      Feng, Shi  and
+      Zhang, Yifei  and
+      Sun, Yufan",
+    editor = "Liakata, Maria  and
+      Moreira, Viviane P.  and
+      Zhang, Jiajun  and
+      Jurgens, David",
+    booktitle = "Proceedings of the 64th Annual Meeting of the {A}ssociation for {C}omputational {L}inguistics (Volume 1: Long Papers)",
+    month = jul,
+    year = "2026",
+    address = "San Diego, California, United States",
+    publisher = "Association for Computational Linguistics",
+    url = "https://aclanthology.org/2026.acl-long.1901/",
+    doi = "10.18653/v1/2026.acl-long.1901",
+    pages = "40958--40974",
+    ISBN = "979-8-89176-390-6",
+    abstract = "Self-report questionnaires remain the default tool for probing the psychological characteristics of Large Language Model (LLM) agents, yet classical instruments (BFI, BDI, MBTI, BSS) inherit three well-known threats under LLMs: contamination from training corpora, directional bias under social-desirability framing, and limited responsiveness to context beyond the item text. We ask whether a \textit{projective} paradigm can be adapted into a usable psychometric tool for LLM agents. We introduce \textbf{GenPT} (Generative Projective Testing), which reformulates TAT, Rorschach, and SCT with newly generated stimuli and organises assessment as a three-stage pipeline (Behavior Collection $\to$ Interpretation $\to$ Diagnosis) grounded in SCORS-G and a Simplified Rorschach Analysis System. On personality traits (Big Five, MBTI) and mental-health risks (depression, suicide ideation), questionnaires exhibit systematic directional shifts under social-desirability framing, most strongly on suicide ideation, whereas GenPT{'}s collected behavioral patterns stay near the symmetric baseline; under a longitudinal counselling context, GenPT-based depression assessment shifts by roughly an order of magnitude more than its questionnaire counterpart. Questionnaires remain competitive on clean-persona trait tasks where items align lexically with the persona description. Overall, GenPT complements rather than replaces self-report when contamination resistance, bias asymmetry, and context sensitivity matter. Code and stimuli: \url{https://github.com/sci-m-wang/GenPT}."
+}
+```
