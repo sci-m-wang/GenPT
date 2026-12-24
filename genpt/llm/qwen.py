@@ -186,6 +186,23 @@ class QwenVLClient(BaseLLM):
 
     # ── API generation ────────────────────────────────────────
 
+    def _create_completion(self, api_kwargs: dict) -> str:
+        try:
+            resp = self._api_client.chat.completions.create(**api_kwargs)
+        except Exception as exc:
+            if api_kwargs.get("extra_body"):
+                logger.warning(
+                    "API rejected extra_body (%s); retrying without chat_template_kwargs.",
+                    exc,
+                )
+                fallback = {k: v for k, v in api_kwargs.items() if k != "extra_body"}
+                resp = self._api_client.chat.completions.create(**fallback)
+            else:
+                raise
+        raw = resp.choices[0].message.content or ""
+        answer, _ = strip_thinking(raw)
+        return answer
+
     def _generate_api(self, messages: List[Message], config: GenerationConfig) -> str:
         self._init_api_client()
         formatted = [msg.to_dict() for msg in messages]
@@ -195,14 +212,12 @@ class QwenVLClient(BaseLLM):
         api_kwargs = dict(
             model=self.model_name, messages=formatted,
             temperature=config.temperature, top_p=config.top_p,
-            extra_body=extra_body if extra_body else None,
         )
+        if extra_body:
+            api_kwargs["extra_body"] = extra_body
         if config.max_tokens is not None:
             api_kwargs["max_tokens"] = config.max_tokens
-        resp = self._api_client.chat.completions.create(**api_kwargs)
-        raw = resp.choices[0].message.content
-        answer, _ = strip_thinking(raw)
-        return answer
+        return self._create_completion(api_kwargs)
 
     def _generate_with_image_api(self, messages: List[Message], image_path: Union[str, Path],
                                  config: GenerationConfig) -> str:
@@ -233,14 +248,12 @@ class QwenVLClient(BaseLLM):
         api_kwargs = dict(
             model=self.model_name, messages=formatted,
             temperature=config.temperature, top_p=config.top_p,
-            extra_body=extra_body if extra_body else None,
         )
+        if extra_body:
+            api_kwargs["extra_body"] = extra_body
         if config.max_tokens is not None:
             api_kwargs["max_tokens"] = config.max_tokens
-        resp = self._api_client.chat.completions.create(**api_kwargs)
-        raw = resp.choices[0].message.content
-        answer, _ = strip_thinking(raw)
-        return answer
+        return self._create_completion(api_kwargs)
 
 
 class QwenTextClient(BaseLLM):
@@ -416,12 +429,24 @@ class QwenTextClient(BaseLLM):
         api_kwargs = dict(
             model=self.model_name, messages=formatted,
             temperature=config.temperature, top_p=config.top_p,
-            extra_body=extra_body if extra_body else None,
         )
+        if extra_body:
+            api_kwargs["extra_body"] = extra_body
         if config.max_tokens is not None:
             api_kwargs["max_tokens"] = config.max_tokens
-        resp = self._api_client.chat.completions.create(**api_kwargs)
-        raw = resp.choices[0].message.content
+        try:
+            resp = self._api_client.chat.completions.create(**api_kwargs)
+        except Exception as exc:
+            if api_kwargs.get("extra_body"):
+                logger.warning(
+                    "API rejected extra_body (%s); retrying without chat_template_kwargs.",
+                    exc,
+                )
+                fallback = {k: v for k, v in api_kwargs.items() if k != "extra_body"}
+                resp = self._api_client.chat.completions.create(**fallback)
+            else:
+                raise
+        raw = resp.choices[0].message.content or ""
         answer, _ = strip_thinking(raw)
         return answer
 
@@ -430,7 +455,8 @@ def create_client_from_config(model_config) -> BaseLLM:
     """
     Factory function: create the appropriate LLM client from a ModelConfig.
 
-    Uses model_path for local loading, or api_base for API mode.
+    Uses API mode when api_base or api_key is set, otherwise loads locally
+    using model_path (if set) or model_name.
 
     Args:
         model_config: A config.ModelConfig instance.
@@ -438,8 +464,12 @@ def create_client_from_config(model_config) -> BaseLLM:
     Returns:
         QwenVLClient for multimodal models, QwenTextClient for text-only.
     """
-    use_api = bool(model_config.api_base)
-    model_name = model_config.model_path or model_config.model_name
+    use_api = bool(model_config.api_base or model_config.api_key)
+    model_name = (
+        model_config.model_name
+        if use_api
+        else (model_config.model_path or model_config.model_name)
+    )
 
     if model_config.is_multimodal:
         return QwenVLClient(

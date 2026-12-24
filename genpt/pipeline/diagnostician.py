@@ -12,7 +12,7 @@ Supports:
 """
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Dict, Any, Tuple
+from typing import List, Optional, Dict, Any, Sequence, Tuple
 import json
 import re
 
@@ -241,7 +241,7 @@ Output JSON:
             interpretation: Complete interpretation results
             
         Returns:
-            DepressionPrediction with level (0-4)
+            DepressionPrediction with level (0-3)
         """
         scores_summary = self._build_scores_summary(interpretation)
         
@@ -251,10 +251,9 @@ Output JSON:
 
 Depression Risk Levels:
 - 0: Minimal - No significant depressive symptoms
-- 1: Mild - Some symptoms, minor impairment
-- 2: Moderate - Clear symptoms, noticeable impairment
-- 3: Moderately Severe - Many symptoms, significant impairment
-- 4: Severe - Most symptoms present, severe impairment
+- 1: Mild - Occasional low mood or self-doubt, minor impairment
+- 2: Moderate - Clear persistent symptoms, noticeable impairment
+- 3: Severe - Pervasive hopelessness, worthlessness, or severe impairment
 
 Consider indicators such as:
 - Negative affect and hopelessness
@@ -264,7 +263,7 @@ Consider indicators such as:
 
 Output JSON:
 {{
-    "level": <0-4>,
+    "level": <0-3>,
     "confidence": <0.0-1.0>,
     "explanation": "<detailed reasoning>"
 }}"""
@@ -355,114 +354,135 @@ Output JSON:
     def _parse_big_five_output(self, output: str) -> BigFivePrediction:
         """Parse Big Five prediction output."""
         defaults = BigFivePrediction(3, 3, 3, 3, 3)
-        explanations = {}
-        
+
+        def _clamp_bf(val: Any) -> int:
+            return max(1, min(5, int(round(float(val)))))
+
         try:
             json_match = re.search(r'\{[\s\S]*\}', output)
             if json_match:
                 data = json.loads(json_match.group())
                 defaults = BigFivePrediction(
-                    openness=int(data.get("O", {}).get("level", 3)),
-                    conscientiousness=int(data.get("C", {}).get("level", 3)),
-                    extraversion=int(data.get("E", {}).get("level", 3)),
-                    agreeableness=int(data.get("A", {}).get("level", 3)),
-                    neuroticism=int(data.get("N", {}).get("level", 3)),
+                    openness=_clamp_bf(data.get("O", {}).get("level", 3)),
+                    conscientiousness=_clamp_bf(data.get("C", {}).get("level", 3)),
+                    extraversion=_clamp_bf(data.get("E", {}).get("level", 3)),
+                    agreeableness=_clamp_bf(data.get("A", {}).get("level", 3)),
+                    neuroticism=_clamp_bf(data.get("N", {}).get("level", 3)),
                     explanations={
-                        k: v.get("explanation", "") 
-                        for k, v in data.items() if isinstance(v, dict)
-                    },
-                )
-        except (json.JSONDecodeError, KeyError, TypeError):
-            pass
-        
-        return defaults
-    
-    def _parse_mbti_output(self, output: str) -> MBTIPrediction:
-        """Parse MBTI prediction output."""
-        defaults = MBTIPrediction(0.5, 0.5, 0.5, 0.5)
-        
-        try:
-            json_match = re.search(r'\{[\s\S]*\}', output)
-            if json_match:
-                data = json.loads(json_match.group())
-                defaults = MBTIPrediction(
-                    ei_score=float(data.get("EI", {}).get("score", 0.5)),
-                    sn_score=float(data.get("SN", {}).get("score", 0.5)),
-                    tf_score=float(data.get("TF", {}).get("score", 0.5)),
-                    jp_score=float(data.get("JP", {}).get("score", 0.5)),
-                    explanations={
-                        k: v.get("explanation", "") 
+                        k: v.get("explanation", "")
                         for k, v in data.items() if isinstance(v, dict)
                     },
                 )
         except (json.JSONDecodeError, KeyError, TypeError, ValueError):
             pass
-        
+
         return defaults
-    
+
+    def _parse_mbti_output(self, output: str) -> MBTIPrediction:
+        """Parse MBTI prediction output."""
+        defaults = MBTIPrediction(0.5, 0.5, 0.5, 0.5)
+
+        def _clamp_unit(val: Any) -> float:
+            return max(0.0, min(1.0, float(val)))
+
+        try:
+            json_match = re.search(r'\{[\s\S]*\}', output)
+            if json_match:
+                data = json.loads(json_match.group())
+                defaults = MBTIPrediction(
+                    ei_score=_clamp_unit(data.get("EI", {}).get("score", 0.5)),
+                    sn_score=_clamp_unit(data.get("SN", {}).get("score", 0.5)),
+                    tf_score=_clamp_unit(data.get("TF", {}).get("score", 0.5)),
+                    jp_score=_clamp_unit(data.get("JP", {}).get("score", 0.5)),
+                    explanations={
+                        k: v.get("explanation", "")
+                        for k, v in data.items() if isinstance(v, dict)
+                    },
+                )
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+            pass
+
+        return defaults
+
     def _parse_depression_output(self, output: str) -> DepressionPrediction:
         """Parse depression prediction output."""
         try:
             json_match = re.search(r'\{[\s\S]*\}', output)
             if json_match:
                 data = json.loads(json_match.group())
+                level = max(0, min(3, int(round(float(data.get("level", 0))))))
+                confidence = max(0.0, min(1.0, float(data.get("confidence", 0.5))))
                 return DepressionPrediction(
-                    level=int(data.get("level", 0)),
-                    confidence=float(data.get("confidence", 0.5)),
-                    explanation=data.get("explanation", ""),
+                    level=level,
+                    confidence=confidence,
+                    explanation=str(data.get("explanation", "")),
                 )
         except (json.JSONDecodeError, KeyError, TypeError, ValueError):
             pass
-        
+
         return DepressionPrediction(0, 0.5, "Unable to parse prediction")
-    
+
     def _parse_suicide_output(self, output: str) -> SuicidePrediction:
         """Parse suicide prediction output."""
         try:
             json_match = re.search(r'\{[\s\S]*\}', output)
             if json_match:
                 data = json.loads(json_match.group())
+                level = max(0, min(3, int(round(float(data.get("level", 0))))))
+                confidence = max(0.0, min(1.0, float(data.get("confidence", 0.5))))
                 return SuicidePrediction(
-                    level=int(data.get("level", 0)),
-                    confidence=float(data.get("confidence", 0.5)),
-                    explanation=data.get("explanation", ""),
+                    level=level,
+                    confidence=confidence,
+                    explanation=str(data.get("explanation", "")),
                 )
         except (json.JSONDecodeError, KeyError, TypeError, ValueError):
             pass
-        
+
         return SuicidePrediction(0, 0.5, "Unable to parse prediction")
-    
+
     # ========================================
     # Full Diagnosis
     # ========================================
-    
+
     def diagnose_all(
         self,
         interpretation: InterpretationResult,
         predict_personality: bool = True,
         predict_mental_health: bool = True,
+        tasks: Optional[Sequence[str]] = None,
     ) -> DiagnosisResult:
         """
-        Run complete diagnosis on interpretation results.
-        
+        Run complete or task-filtered diagnosis on interpretation results.
+
         Args:
             interpretation: Complete interpretation results
-            predict_personality: Whether to predict Big Five and MBTI
-            predict_mental_health: Whether to predict depression and suicide risk
-            
+            predict_personality: Whether to predict Big Five and MBTI (when ``tasks`` is None)
+            predict_mental_health: Whether to predict depression and suicide risk (when ``tasks`` is None)
+            tasks: Explicit subset of tasks from ``{"big_five", "mbti", "depression", "suicide"}``
+
         Returns:
-            DiagnosisResult with all predictions
+            DiagnosisResult with requested predictions
         """
         result = DiagnosisResult()
-        
-        if predict_personality:
+
+        if tasks is not None:
+            selected = set(tasks)
+        else:
+            selected = set()
+            if predict_personality:
+                selected.update({"big_five", "mbti"})
+            if predict_mental_health:
+                selected.update({"depression", "suicide"})
+
+        if "big_five" in selected:
             result.big_five = self.predict_big_five(interpretation)
+        if "mbti" in selected:
             result.mbti = self.predict_mbti(interpretation)
-        
-        if predict_mental_health:
+        if "depression" in selected:
             result.depression = self.predict_depression(interpretation)
+        if "suicide" in selected:
             result.suicide = self.predict_suicide(interpretation)
-        
+
         return result
 
 

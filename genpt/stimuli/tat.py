@@ -55,9 +55,9 @@ class TATStimuli:
     images: List[TATImage] = field(default_factory=list)
 
     EXPECTED_COUNTS = {
-        TATCategory.INTERPERSONAL: 20,
-        TATCategory.SOLITARY: 15,
-        TATCategory.ENVIRONMENTAL: 5,
+        TATCategory.INTERPERSONAL: 4,
+        TATCategory.SOLITARY: 3,
+        TATCategory.ENVIRONMENTAL: 1,
     }
 
     def __post_init__(self):
@@ -160,7 +160,7 @@ class TATStimuli:
             count = len(self.get_by_category(category))
             expected = self.EXPECTED_COUNTS[category]
             chinese = TAT_CATEGORY_DIRS.get(category.value, "")
-            status = "✓" if count >= expected else f"✗ ({count}/{expected})"
+            status = "[OK]" if count >= expected else f"[LOW: {count}/{expected}]"
             lines.append(f"  {category.value} ({chinese}): {count} images {status}")
         lines.append(f"  Total: {len(self)} images")
         return "\n".join(lines)

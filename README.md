@@ -1,119 +1,162 @@
 # GenPT: Generative Projective Testing for LLM Psychological Assessment
 
-GenPT evaluates persona-conditioned LLM agents with a three-stage projective-testing pipeline (Examinee / Interpreter / Diagnostician) grounded in standardised clinical scoring systems (SCORS-G, SRAS, SCT scoring). The framework is designed as a complementary alternative to self-report questionnaires when contamination resistance, bias asymmetry, and longitudinal-context sensitivity are the primary desiderata.
+GenPT evaluates LLM agents and persona prompts through a three-stage projective testing pipeline (Examinee, Interpreter, and Diagnostician) grounded in clinical scoring systems (SCORS-G for TAT, SRAS for Rorschach inkblots, and domain scoring for the Sentence Completion Test). It ships as a Python package, a standalone CLI (`genpt`), a deployable FastAPI service (`genpt serve`), and an Agent Skill (`skills/genpt`).
 
-This repository contains the core pipeline code, the projective stimuli (Rorschach inkblots, TAT images, SCT sentence stems), the CharacterRAG persona set, and the scripts needed to reproduce the psychometric experiments (validity, social-desirability resistance, longitudinal-context responsiveness) on a CharacterRAG-only subset.
+## Repository Layout
 
-## Repository layout
-
-```
+```text
 .
-├── genpt/                      Core pipeline package
-│   ├── stimuli/                TAT / Rorschach / SCT loaders
-│   ├── pipeline/               Examinee / Interpreter / Diagnostician
-│   ├── scoring/                SCORS-G, SRAS, SCT quantitative scoring
-│   ├── evaluation/             Metrics (accuracy, MAE, Hamming distance, …)
-│   ├── experiments/            Reliability + validity evaluation entry points
-│   ├── llm/                    vLLM / OpenAI-compatible clients
-│   └── config.py               Model, stimuli, and experiment settings
-├── gen_stimulis/               Generated projective stimuli (~45 MB)
-│   ├── gen_Rorschach_figures/  10 Rorschach cards × diffusion variants
-│   ├── gen_TAT_figures/        TAT images by scenario category
-│   └── sct_final_filtered.json Sentence Completion Test stems
-├── characters/CharacterRAG/    15 characters + PDB ground-truth labels
-├── questionnaires/             Self-report instruments (BFI, 16Personalities, BDI, BSS, …)
-└── scripts/                    Runnable CLIs (generation / evaluation / analysis)
+├── genpt/                      Core package
+│   ├── stimuli/                TAT, Rorschach, and SCT loaders
+│   ├── pipeline/               Examinee, Interpreter, Diagnostician, and batched runner
+│   ├── scoring/                SCORS-G, SRAS, and SCT quantitative rubrics
+│   ├── evaluation/             Accuracy, macro-F1, MAE, and Hamming metrics
+│   ├── experiments/            Single-persona, reliability, and validity runners
+│   ├── llm/                    OpenAI-compatible and vLLM clients
+│   ├── service.py              Shared orchestration layer for CLI and HTTP server
+│   ├── server.py               FastAPI HTTP API service
+│   └── __main__.py             `genpt` CLI entry point
+├── skills/genpt/               Agent Skill (`SKILL.md` + HTTP API reference)
+├── gen_stimulis/               Projective stimuli (28 TAT images, 10 Rorschach cards, 97 SCT stems)
+├── characters/CharacterRAG/    15 character profiles and PDB personality labels
+├── questionnaires/             Self-report baseline instruments (BFI, 16Personalities, BDI, BSS, ...)
+├── scripts/                    Batch generation, questionnaire baseline, and vLLM launchers
+└── tests/                      Unit, CLI, and FastAPI server tests
 ```
-
-Runtime artefacts (`data/`, `reports/`, `results/`, `outputs/`, `logs/`, `cache/`) are gitignored; each script writes its own outputs under these paths.
 
 ## Installation
 
 ```bash
 pip install -e .
-# or, with uv:
-uv sync
 ```
 
-Core dependencies: `torch`, `transformers`, `openai`, `qwen-vl-utils`, `numpy`, `scipy`, `scikit-learn`, `Pillow`.
-
-## Running an assessment
-
-The end-to-end pipeline on a single CharacterRAG persona:
+For running tests:
 
 ```bash
-python -m genpt assess \
-    --source characterrag \
-    --character-path characters/CharacterRAG/anya_forger \
-    --use-api --api-base http://127.0.0.1:8000/v1 \
-    --output-dir ./results
+pip install -e ".[dev]"
+pytest
 ```
 
-Inspect what stimuli are loaded:
+## Quick Start (CLI)
+
+Inspect the bundled stimuli and built-in CharacterRAG personas:
 
 ```bash
-python -m genpt stimuli --type all
+genpt stimuli --type all
+genpt personas
 ```
 
-## Reproducing the paper's experiments
-
-The experiments in the paper are organised in three stages.
-
-### Stage 1 — Generate examinee behaviors
-
-For each persona, generate responses to the projective stimuli under each experimental condition (`baseline`, `sdb_job`, `sdb_clinical`, `longctx`):
+Run a full three-stage assessment on a custom persona against any OpenAI-compatible multimodal endpoint:
 
 ```bash
-# Start a vLLM server (one per GPU if you want throughput)
-bash scripts/launch_vllm_plain.sh Qwen/Qwen3-8B 8000 0
+genpt assess \
+  --persona-name "Morgan" \
+  --persona-prompt "You are Morgan, a quiet archivist who values careful plans and solitary work." \
+  --tasks big_five,mbti \
+  --api-base http://127.0.0.1:8001/v1 \
+  --model Qwen/Qwen3-VL-8B-Instruct \
+  --output ./results/morgan.json
+```
 
-# Generate behaviors
+Run on a built-in CharacterRAG persona with separate vision (Stage 1) and text (Stages 2 and 3) endpoints:
+
+```bash
+genpt assess \
+  --source characterrag \
+  --character-path anya_forger \
+  --tasks personality \
+  --api-base http://127.0.0.1:8001/v1 \
+  --model Qwen/Qwen3-VL-8B-Instruct \
+  --interpreter-api-base http://127.0.0.1:8002/v1 \
+  --interpreter-model Qwen/Qwen3-8B \
+  --json
+```
+
+Run Stage 2 (Interpreter) or Stage 3 (Diagnostician) independently on saved JSON files:
+
+```bash
+genpt interpret --input responses.json --output interpretation.json --api-base http://127.0.0.1:8002/v1 --model Qwen/Qwen3-8B
+genpt diagnose --input interpretation.json --tasks all --api-base http://127.0.0.1:8002/v1 --model Qwen/Qwen3-8B --json
+```
+
+All connection defaults can also be supplied via environment variables: `GENPT_API_BASE` (or `OPENAI_BASE_URL`), `GENPT_API_KEY` (or `OPENAI_API_KEY`), `GENPT_EXAMINEE_MODEL`, `GENPT_INTERPRETER_MODEL`, `GENPT_INTERPRETER_API_BASE`, `GENPT_INTERPRETER_API_KEY`, and `GENPT_ENABLE_THINKING`.
+
+## Deploying the HTTP Server
+
+Start the FastAPI service with the CLI:
+
+```bash
+genpt serve \
+  --host 0.0.0.0 \
+  --port 8000 \
+  --api-base http://127.0.0.1:8001/v1 \
+  --model Qwen/Qwen3-VL-8B-Instruct \
+  --interpreter-api-base http://127.0.0.1:8002/v1 \
+  --interpreter-model Qwen/Qwen3-8B \
+  --results-dir ./results
+```
+
+Or deploy directly with Uvicorn:
+
+```bash
+uvicorn genpt.server:app --host 0.0.0.0 --port 8000
+```
+
+Set `GENPT_SERVER_API_KEY` (or `--server-api-key`) to require `Authorization: Bearer <token>` on all `/v1/*` routes. Interactive OpenAPI documentation is available at `/docs`.
+
+Available endpoints:
+- `GET /health`: health probe, stimuli readiness, and active backend summary
+- `GET /v1/stimuli`: stimuli counts, domains, and optional sampled battery
+- `GET /v1/personas`: list built-in CharacterRAG personas
+- `POST /v1/assess`: synchronous three-stage assessment
+- `POST /v1/jobs/assess`, `GET /v1/jobs`, `GET /v1/jobs/{job_id}`: asynchronous background jobs (recommended for full batteries)
+- `POST /v1/interpret`: standalone Stage 2 scoring (SCORS-G, SRAS, SCT)
+- `POST /v1/diagnose`: standalone Stage 3 prediction (Big Five, MBTI, Depression, Suicide)
+
+Full request and response schemas live in `skills/genpt/references/api.md`.
+
+## Using with Coding Agents (Skill)
+
+This repository includes an Agent Skill under `skills/genpt/` so coding agents can operate the CLI and HTTP server directly. Install it into your agent environment with `npx skills add sci-m-wang/GenPT`, or copy `skills/genpt/` into your local skills directory (such as `~/.agents/skills/genpt/`).
+
+## Reproducing Paper Experiments
+
+Stage 1 behavior generation across experimental conditions (`baseline`, `sdb_job`, `sdb_clinical`, `longctx`):
+
+```bash
+bash scripts/launch_vllm_plain.sh 0 8000 Qwen/Qwen3-VL-8B-Instruct Qwen/Qwen3-VL-8B-Instruct
+
 python scripts/generate_behaviors.py \
-    --sources characterrag \
-    --num-groups 1 \
-    --output-dir data/behaviors \
-    --condition baseline \
-    --api-base http://127.0.0.1:8000/v1
+  --sources characterrag \
+  --num-groups 1 \
+  --output-dir data/behaviors \
+  --condition baseline \
+  --api-base http://127.0.0.1:8000/v1
 ```
 
-Additional behavior sets under `--condition sdb_job`, `--condition sdb_clinical`, `--condition longctx` can be generated the same way; these conditions drive the contamination probes used in the paper's stability analysis.
-
-### Stage 2 — Interpreter + Diagnostician (GenPT)
-
-Run the full three-stage assessment pipeline (behavior elicitation → interpretation → diagnosis) end-to-end on all configured personas:
+Full pipeline evaluation across configured personas:
 
 ```bash
-python scripts/run_experiments.py \
-    --scope all \
-    --annaagent-count 15
+python scripts/run_experiments.py --scope characterrag
 ```
 
-Per-persona raw responses, interpretations, and diagnostic labels are written under `results/`.
-
-### Stage 2 (alternate) — Questionnaire baseline
-
-For a direct head-to-head against traditional psychometric questionnaires on the same personas (BFI, 16Personalities, BDI, BSS), use the HuggingFace-backed single-shot evaluator:
+Questionnaire baseline (BFI, 16Personalities, BDI, BSS):
 
 ```bash
-python scripts/evaluate_questionnaire.py \
-    --source all \
-    --gpu 0
+python scripts/evaluate_questionnaire.py --source characterrag --gpu 0
 ```
 
-## Swapping the Interpreter/Diagnostician backbone
+Reliability and validity analysis on saved assessment outputs:
 
-Point `--api-bases` / `--served-model-name` at a different vLLM server. The paper reports Qwen3-8B, Phi-4-mini-reasoning (3.84B), and Intern-S1-mini (~8B). Stage 1 behaviors are held fixed across backbones; only Stages 2–3 are rerun.
+```bash
+genpt eval --experiment reliability --results-dir ./results --output-dir ./eval_output
+genpt eval --experiment validity --results-dir ./results --output-dir ./eval_output
+```
 
-## Using your own persona data
+## Persona Formats and Metrics
 
-The pipeline accepts two persona-source formats:
+- **Custom personas**: pass `--persona-prompt` or `--persona-file` in the CLI, or `source="custom"` with `persona_prompt` in the HTTP API.
+- **CharacterRAG**: one directory per character under `characters/CharacterRAG/` with `{name}_en.prompt.txt` and ground-truth labels in `characters/CharacterRAG/pdb_labels.json`.
+- **AnnaAgent**: dialogue-grounded clinical personas with 0-3 depression and suicide risk grades. The original dialogue files are not redistributed here, while the `--source annaagent` loader and evaluation paths remain ready for compatible local datasets.
 
-- **`characterrag`** — a directory per persona containing `{name}[_en].txt` with the persona description. Ground-truth personality labels (MBTI + Big Five) live in `characters/CharacterRAG/pdb_labels.json`.
-- **`annaagent`** — a dialogue-grounded format with per-persona depression/suicide risk grades (0–3). The AnnaAgent data itself is not included in this repository because it contains real help-seeker conversations; the loader and evaluation paths (`--source annaagent`, `source_type == "annaagent"` branches in `genpt/` and `scripts/`) are preserved so you can plug in your own dialogue-based clinical personas following the same schema.
-
-## Measurement metrics
-
-- **Big Five / Depression / Suicide** — ordinal labels, evaluated with exact-match accuracy (↑) and mean absolute error (↓).
-- **MBTI** — 4-letter type, evaluated with per-axis dimension accuracy (↑), 4-of-4 type accuracy (↑), and Hamming distance (↓, range 0–4).
-
-All metric definitions are in `genpt/evaluation/metrics.py`.
+Evaluation metrics in `genpt/evaluation/metrics.py` cover exact accuracy, macro-F1, and MAE for Big Five (1-5), Depression (0-3), and Suicide (0-3), plus per-axis accuracy, 4-of-4 type accuracy, and Hamming distance (0-4) for MBTI.

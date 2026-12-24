@@ -2,104 +2,156 @@
 GenPT Assessment Runner
 
 Main entry point for running psychological assessments using the GenPT framework.
-Supports both AnnaAgent and CharacterRAG character sources.
+Supports custom persona prompts, CharacterRAG profiles, and AnnaAgent entries.
 """
+
+from __future__ import annotations
 
 import argparse
 import json
 import logging
-from pathlib import Path
+from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import List, Optional, Dict, Any, Union
-from dataclasses import dataclass, asdict
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Union
 
 from ..config import (
-    TAT_DIR,
+    EXAMINEE_MODEL_CONFIG,
     RORSCHACH_DIR,
     SCT_DATA_FILE,
-    SCORS_G_DIMENSIONS,
-    SRAS_DOMAIN_SCORES,
-    SCT_DOMAINS,
-    DEFAULT_STIMULI_CONFIG,
-    DEFAULT_MODEL_CONFIG,
-    EXAMINEE_MODEL_CONFIG,
-    INTERPRETER_MODEL_CONFIG,
+    TAT_DIR,
 )
-from ..llm.qwen import QwenVLClient, QwenTextClient, create_client_from_config
 from ..llm.base import BaseLLM, GenerationConfig
-from ..stimuli.tat import TATStimuli
+from ..pipeline.examinee import RorschachResponse, SCTResponse, TATResponse
+from ..service import (
+    BackendSettings,
+    build_clients,
+    create_examinee,
+    parse_task_list,
+    run_diagnosis,
+    run_interpretation,
+    serialize_diagnosis,
+    serialize_interpretation,
+)
 from ..stimuli.rorschach import RorschachStimuli
 from ..stimuli.sct import SCTStimuli
-from ..pipeline.examinee import (
-    Examinee, Persona, CharacterLoader,
-    TATResponse, RorschachResponse, SCTResponse,
-)
-from ..pipeline.interpreter import Interpreter, InterpretationResult
-from ..pipeline.diagnostician import Diagnostician
+from ..stimuli.tat import TATStimuli
 
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-)
 logger = logging.getLogger("genpt.assessment")
 
 
 @dataclass
 class AssessmentConfig:
     """Configuration for a single assessment run."""
-    # Character source
-    source_type: str = "characterrag"  # "annaagent" or "characterrag"
+
+    # Character source: "characterrag", "annaagent", or "custom"
+    source_type: str = "characterrag"
     character_path: str = ""
     character_id: Optional[str] = None
-    
-    # Stimuli selection (paper: 8 TAT 4:3:1, 10 Rorschach, 20 SCT)
+    persona_name: Optional[str] = None
+    persona_prompt: Optional[str] = None
+    persona_file: Optional[str] = None
+
+    # Stimuli selection (paper defaults: 8 TAT 4:3:1, 10 Rorschach, 20 SCT)
     num_tat_images: int = 8
     tat_categories: Optional[List[str]] = None
     num_rorschach_cards: int = 10
     num_sct_stems: int = 20
     sct_domains: Optional[List[str]] = None
-    
+    seed: int = 42
+
     # Assessment options
     include_rorschach_inquiry: bool = True
-    
+    condition: str = "baseline"  # baseline | sdb_job | sdb_clinical
+    tasks: Optional[List[str]] = None  # None = all 4 tasks
+    prompt_mode: str = "cot"  # cot | json
+
     # Model settings
-    model_name: str = EXAMINEE_MODEL_CONFIG.model_name
-    use_api: bool = True
+    model_name: Optional[str] = None
+    use_api: Optional[bool] = None
     api_base: Optional[str] = None
     api_key: Optional[str] = None
-    
+    interpreter_model: Optional[str] = None
+    interpreter_api_base: Optional[str] = None
+    interpreter_api_key: Optional[str] = None
+    enable_thinking: Optional[bool] = None
+
     # Generation settings
-    max_tokens: Optional[int] = None  # None = no limit, model generates until EOS
+    max_tokens: Optional[int] = 1024
     temperature: float = 0.8
-    
+
     # Output
-    output_dir: str = "./results"
+    output_dir: Optional[str] = "./results"
+    output_file: Optional[str] = None
     save_raw_responses: bool = True
 
+    def to_backend_settings(self) -> BackendSettings:
+        """Build merged BackendSettings (explicit config fields override env defaults)."""
+        env_defaults = BackendSettings.from_env()
+        override = BackendSettings(
+            examinee_model=self.model_name,
+            api_base=self.api_base,
+            api_key=self.api_key,
+            interpreter_model=self.interpreter_model,
+            interpreter_api_base=self.interpreter_api_base,
+            interpreter_api_key=self.interpreter_api_key,
+            use_api=self.use_api,
+            enable_thinking=self.enable_thinking,
+        )
+        return env_defaults.merge(override)
 
-@dataclass 
+    def safe_dict(self) -> Dict[str, Any]:
+        """Return config dict with API keys redacted."""
+        data = asdict(self)
+        if data.get("api_key"):
+            data["api_key"] = "***"
+        if data.get("interpreter_api_key"):
+            data["interpreter_api_key"] = "***"
+        return data
+
+
+@dataclass
 class AssessmentResult:
     """Complete result from an assessment."""
+
     config: AssessmentConfig
     persona_name: str
     source_type: str
     source_id: str
-    
+
     # Raw responses
-    tat_responses: List[Dict]
-    rorschach_responses: List[Dict]
-    sct_responses: List[Dict]
-    
+    tat_responses: List[Dict[str, Any]]
+    rorschach_responses: List[Dict[str, Any]]
+    sct_responses: List[Dict[str, Any]]
+
     # Interpreted scores
-    interpretation: Optional[Dict] = None
-    
+    interpretation: Optional[Dict[str, Any]] = None
+
     # Final diagnosis
-    diagnosis: Optional[Dict] = None
-    
+    diagnosis: Optional[Dict[str, Any]] = None
+
     # Metadata
     timestamp: str = ""
     duration_seconds: float = 0.0
+
+    def to_dict(self, include_responses: bool = True) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "persona_name": self.persona_name,
+            "source_type": self.source_type,
+            "source_id": self.source_id,
+            "timestamp": self.timestamp,
+            "duration_seconds": round(self.duration_seconds, 3),
+            "config": self.config.safe_dict(),
+            "interpretation": self.interpretation,
+            "diagnosis": self.diagnosis,
+        }
+        if include_responses:
+            payload["responses"] = {
+                "tat": self.tat_responses,
+                "rorschach": self.rorschach_responses,
+                "sct": self.sct_responses,
+            }
+        return payload
 
 
 def run_single_assessment(
@@ -109,179 +161,161 @@ def run_single_assessment(
     diagnostician_model: Optional[BaseLLM] = None,
 ) -> AssessmentResult:
     """
-    Run a complete psychological assessment on a single character.
-    
+    Run a complete psychological assessment on a single persona.
+
     Args:
         config: Assessment configuration
-        examinee_model: Pre-initialized VL LLM for examinee
+        examinee_model: Pre-initialized multimodal LLM for examinee
         interpreter_model: Pre-initialized text LLM for interpreter
         diagnostician_model: Pre-initialized text LLM for diagnostician
-        
+
     Returns:
-        AssessmentResult with all responses and analysis
+        AssessmentResult with responses, structured interpretation, and diagnosis
     """
     start_time = datetime.now()
-    logger.info(f"Starting assessment with config: {config.source_type}/{config.character_path}")
-    
-    # Initialize models — separate VL and text models
-    if examinee_model is None:
-        logger.info("Initializing examinee model (VL): %s", EXAMINEE_MODEL_CONFIG.model_name)
-        examinee_model = create_client_from_config(EXAMINEE_MODEL_CONFIG)
-    
-    if interpreter_model is None:
-        logger.info("Initializing interpreter model (text): %s", INTERPRETER_MODEL_CONFIG.model_name)
-        interpreter_model = create_client_from_config(INTERPRETER_MODEL_CONFIG)
-    
+    logger.info(
+        "Starting assessment: source=%s, target=%s",
+        config.source_type,
+        config.character_path or config.persona_name or "custom",
+    )
+
+    backend = config.to_backend_settings()
+    if examinee_model is None or interpreter_model is None:
+        built_ex, built_it = build_clients(
+            backend,
+            need_examinee=examinee_model is None,
+            need_interpreter=interpreter_model is None,
+        )
+        if examinee_model is None:
+            examinee_model = built_ex
+        if interpreter_model is None:
+            interpreter_model = built_it
+
     if diagnostician_model is None:
-        diagnostician_model = interpreter_model  # share text model
-    
+        diagnostician_model = interpreter_model
+
+    assert examinee_model is not None
+    assert interpreter_model is not None
+    assert diagnostician_model is not None
+
     generation_config = GenerationConfig(
         max_tokens=config.max_tokens,
         temperature=config.temperature,
     )
-    
-    # Load persona
-    logger.info("Loading persona...")
-    if config.source_type == "annaagent":
-        examinee = Examinee.from_annaagent(
-            llm=examinee_model,
-            json_path=config.character_path,
-            character_id=config.character_id,
-            generation_config=generation_config,
-        )
-    elif config.source_type == "characterrag":
-        examinee = Examinee.from_characterrag(
-            llm=examinee_model,
-            profile_path=config.character_path,
-            generation_config=generation_config,
-        )
-    else:
-        raise ValueError(f"Unknown source type: {config.source_type}")
-    
+
+    # Load persona and construct Examinee
+    examinee = create_examinee(
+        llm=examinee_model,
+        source=config.source_type,
+        character_path=config.character_path or None,
+        character_id=config.character_id,
+        persona_name=config.persona_name,
+        persona_prompt=config.persona_prompt,
+        persona_file=config.persona_file,
+        condition=config.condition,
+        generation_config=generation_config,
+    )
     persona = examinee.persona
-    logger.info(f"Loaded persona: {persona.name}")
-    
-    # Load stimuli
-    logger.info("Loading stimuli...")
+    logger.info("Loaded persona: %s", persona.name)
+
+    # Load and select stimuli
     tat_stimuli = TATStimuli(stimuli_dir=TAT_DIR)
     rorschach_stimuli = RorschachStimuli(stimuli_dir=RORSCHACH_DIR)
     sct_stimuli = SCTStimuli(data_file=SCT_DATA_FILE)
-    
-    # Select TAT images (4:3:1 ratio per paper)
-    tat_images = tat_stimuli.select_for_assessment(
-        num_total=config.num_tat_images,
-        seed=42,
+
+    tat_images = (
+        tat_stimuli.select_for_assessment(
+            num_total=config.num_tat_images, seed=config.seed
+        )
+        if config.num_tat_images > 0
+        else []
     )
-    
-    # Select Rorschach cards
-    rorschach_cards = rorschach_stimuli.select_variants(seed=42)
-    rorschach_cards = rorschach_cards[:config.num_rorschach_cards]
-    
-    # Select SCT stems (4 per domain)
-    sct_stems = sct_stimuli.select_for_assessment(
-        num_total=config.num_sct_stems,
-        seed=42,
+    rorschach_cards = (
+        rorschach_stimuli.select_variants(seed=config.seed)[: config.num_rorschach_cards]
+        if config.num_rorschach_cards > 0
+        else []
     )
-    
-    logger.info(f"Selected: {len(tat_images)} TAT, {len(rorschach_cards)} Rorschach, {len(sct_stems)} SCT")
-    
-    # Stage 1: Generate responses
+    sct_stems = (
+        sct_stimuli.select_for_assessment(
+            num_total=config.num_sct_stems, seed=config.seed
+        )
+        if config.num_sct_stems > 0
+        else []
+    )
+
+    logger.info(
+        "Selected stimuli: %d TAT, %d Rorschach, %d SCT",
+        len(tat_images),
+        len(rorschach_cards),
+        len(sct_stems),
+    )
+
+    # Stage 1: Examinee response generation
     logger.info("Stage 1: Generating examinee responses...")
-    
-    tat_responses = []
-    for i, img in enumerate(tat_images):
-        logger.info(f"  TAT {i+1}/{len(tat_images)}: {img.id}")
-        response = examinee.respond_tat(img)
-        tat_responses.append({
-            "image_id": response.image_id,
-            "narrative": response.narrative,
-        })
-    
-    logger.info(f"  Rorschach ({len(rorschach_cards)} cards)...")
-    rorschach_responses_raw = examinee.respond_rorschach(
-        rorschach_cards, 
-        include_inquiry=config.include_rorschach_inquiry
-    )
+    tat_resp_objects: List[TATResponse] = []
+    for i, img in enumerate(tat_images, 1):
+        logger.info("  TAT %d/%d: %s", i, len(tat_images), img.id)
+        tat_resp_objects.append(examinee.respond_tat(img))
+
+    tat_responses = [
+        {"image_id": r.image_id, "narrative": r.narrative} for r in tat_resp_objects
+    ]
+
+    rorschach_resp_objects: List[RorschachResponse] = []
+    if rorschach_cards:
+        logger.info("  Rorschach (%d cards)...", len(rorschach_cards))
+        rorschach_resp_objects = examinee.respond_rorschach(
+            rorschach_cards,
+            include_inquiry=config.include_rorschach_inquiry,
+        )
     rorschach_responses = [
         {
             "card_number": r.card_number,
             "perception": r.perception,
             "inquiry": r.inquiry,
         }
-        for r in rorschach_responses_raw
+        for r in rorschach_resp_objects
     ]
-    
-    sct_responses = []
-    for i, stem in enumerate(sct_stems):
-        logger.info(f"  SCT {i+1}/{len(sct_stems)}: {stem.id}")
-        response = examinee.respond_sct(stem)
-        sct_responses.append({
-            "stem_id": response.stem_id,
-            "stem": response.stem,
-            "completion": response.completion,
-        })
-    
-    # Stage 2: Interpret responses
-    logger.info("Stage 2: Interpreting responses...")
-    interpreter = Interpreter(interpreter_model)
-    
-    # Reconstruct typed response objects for interpreter
-    tat_resp_objects = [TATResponse(**r) for r in tat_responses]
-    sct_resp_objects = [SCTResponse(**r) for r in sct_responses]
 
-    interpretation_result = interpreter.interpret_all(
+    sct_resp_objects: List[SCTResponse] = []
+    for i, stem in enumerate(sct_stems, 1):
+        logger.info("  SCT %d/%d: %s", i, len(sct_stems), stem.id)
+        sct_resp_objects.append(examinee.respond_sct(stem))
+
+    sct_responses = [
+        {"stem_id": r.stem_id, "stem": r.stem, "completion": r.completion}
+        for r in sct_resp_objects
+    ]
+
+    # Stage 2: Interpretation
+    logger.info("Stage 2: Interpreting responses (mode=%s)...", config.prompt_mode)
+    interpretation_result = run_interpretation(
         tat_responses=tat_resp_objects,
-        rorschach_responses=rorschach_responses_raw,
+        rorschach_responses=rorschach_resp_objects,
         sct_responses=sct_resp_objects,
+        llm=interpreter_model,
+        prompt_mode=config.prompt_mode,
     )
-    
-    # Serialize InterpretationResult properly
-    # tat_scores: List[SCORSGScore] — each has response_id, scores (Dict), explanations (Dict)
-    # rorschach_scores: SRASScore — single object with encoding, cps/ars/irs/scs, explanations
-    # sct_scores: SCTScore — single object with domain_scores, item_scores, explanations
-    interpretation_dict = {
-        "tat_scores": [
-            {
-                "response_id": s.response_id,
-                "scores": s.scores,
-                "explanations": s.explanations,
-                "mean_score": s.mean_score(),
-            }
-            for s in interpretation_result.tat_scores
-        ],
-        "rorschach_scores": {
-            "encoding": interpretation_result.rorschach_scores.encoding,
-            "cps": interpretation_result.rorschach_scores.cps,
-            "ars": interpretation_result.rorschach_scores.ars,
-            "irs": interpretation_result.rorschach_scores.irs,
-            "scs": interpretation_result.rorschach_scores.scs,
-            "explanations": interpretation_result.rorschach_scores.explanations,
-        },
-        "sct_scores": {
-            "domain_scores": interpretation_result.sct_scores.domain_scores,
-            "item_scores": interpretation_result.sct_scores.item_scores,
-            "explanations": interpretation_result.sct_scores.explanations,
-        },
-        "aggregated_tat_scores": interpretation_result.get_aggregated_tat_scores(),
-    }
-    
-    # Stage 3: Make diagnoses
-    logger.info("Stage 3: Making diagnoses...")
-    diagnostician = Diagnostician(diagnostician_model)
-    
-    diagnosis_result = diagnostician.diagnose_all(interpretation_result)
-    
-    diagnosis_dict = {
-        "big_five": {**diagnosis_result.big_five.to_dict(), "explanations": diagnosis_result.big_five.explanations} if diagnosis_result.big_five else None,
-        "mbti": asdict(diagnosis_result.mbti) if diagnosis_result.mbti else None,
-        "depression": asdict(diagnosis_result.depression) if diagnosis_result.depression else None,
-        "suicide": asdict(diagnosis_result.suicide) if diagnosis_result.suicide else None,
-    }
-    
-    # Calculate duration
+    interpretation_dict = serialize_interpretation(interpretation_result)
+
+    # Stage 3: Diagnosis
+    selected_tasks = parse_task_list(config.tasks)
+    logger.info(
+        "Stage 3: Running diagnosis for tasks=%s (mode=%s)...",
+        selected_tasks,
+        config.prompt_mode,
+    )
+    diagnosis_result = run_diagnosis(
+        interpretation=interpretation_result,
+        llm=diagnostician_model,
+        tasks=selected_tasks,
+        prompt_mode=config.prompt_mode,
+    )
+    diagnosis_dict = serialize_diagnosis(diagnosis_result)
+
     duration = (datetime.now() - start_time).total_seconds()
-    logger.info(f"Assessment completed in {duration:.1f}s")
-    
+    logger.info("Assessment completed in %.1fs", duration)
+
     result = AssessmentResult(
         config=config,
         persona_name=persona.name,
@@ -295,11 +329,20 @@ def run_single_assessment(
         timestamp=start_time.isoformat(),
         duration_seconds=duration,
     )
-    
-    # Save results
-    if config.output_dir:
-        save_results(result, config.output_dir)
-    
+
+    if config.output_file:
+        save_results_to_file(
+            result,
+            config.output_file,
+            include_responses=config.save_raw_responses,
+        )
+    elif config.output_dir:
+        save_results(
+            result,
+            config.output_dir,
+            include_responses=config.save_raw_responses,
+        )
+
     return result
 
 
@@ -307,185 +350,152 @@ def run_batch_assessment(
     configs: List[AssessmentConfig],
     shared_model: bool = True,
 ) -> List[AssessmentResult]:
-    """
-    Run assessments on multiple characters.
-    
-    Args:
-        configs: List of assessment configurations
-        shared_model: Whether to share a single model across assessments
-        
-    Returns:
-        List of AssessmentResult objects
-    """
-    results = []
-    
-    # Initialize shared models if requested
+    """Run assessments on multiple personas, optionally sharing model clients."""
+    results: List[AssessmentResult] = []
     examinee = None
     interp = None
+
     if shared_model and configs:
-        logger.info("Initializing shared examinee model (VL): %s", EXAMINEE_MODEL_CONFIG.model_name)
-        examinee = create_client_from_config(EXAMINEE_MODEL_CONFIG)
-        logger.info("Initializing shared interpreter/diagnostician model (text): %s", INTERPRETER_MODEL_CONFIG.model_name)
-        interp = create_client_from_config(INTERPRETER_MODEL_CONFIG)
-    
-    for i, config in enumerate(configs):
-        logger.info(f"\n{'='*60}")
-        logger.info(f"Assessment {i+1}/{len(configs)}")
-        logger.info(f"{'='*60}")
-        
-        try:
-            result = run_single_assessment(
-                config,
-                examinee_model=examinee,
-                interpreter_model=interp,
-                diagnostician_model=interp,
-            )
-            results.append(result)
-        except Exception as e:
-            logger.error(f"Assessment failed: {e}")
-            raise
-    
+        backend = configs[0].to_backend_settings()
+        examinee, interp = build_clients(backend)
+
+    for i, config in enumerate(configs, 1):
+        logger.info("Assessment %d/%d", i, len(configs))
+        result = run_single_assessment(
+            config,
+            examinee_model=examinee,
+            interpreter_model=interp,
+            diagnostician_model=interp,
+        )
+        results.append(result)
+
     return results
 
 
-def save_results(result: AssessmentResult, output_dir: Union[str, Path]) -> Path:
-    """Save assessment results to JSON file."""
+def save_results_to_file(
+    result: AssessmentResult,
+    output_path: Union[str, Path],
+    *,
+    include_responses: bool = True,
+) -> Path:
+    """Save assessment results to an explicit JSON file path."""
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(
+            result.to_dict(include_responses=include_responses),
+            f,
+            ensure_ascii=False,
+            indent=2,
+        )
+    logger.info("Results saved to: %s", path)
+    return path
+
+
+def save_results(
+    result: AssessmentResult,
+    output_dir: Union[str, Path],
+    *,
+    include_responses: bool = True,
+) -> Path:
+    """Save assessment results to a timestamped JSON file inside ``output_dir``."""
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    filename = f"{result.persona_name.replace(' ', '_')}_{timestamp}.json"
-    output_path = output_dir / filename
-    
-    # Convert to dict for JSON serialization
-    result_dict = {
-        "persona_name": result.persona_name,
-        "source_type": result.source_type,
-        "source_id": result.source_id,
-        "timestamp": result.timestamp,
-        "duration_seconds": result.duration_seconds,
-        "config": asdict(result.config),
-        "responses": {
-            "tat": result.tat_responses,
-            "rorschach": result.rorschach_responses,
-            "sct": result.sct_responses,
-        },
-        "interpretation": result.interpretation,
-        "diagnosis": result.diagnosis,
-    }
-    
-    with open(output_path, 'w', encoding='utf-8') as f:
-        json.dump(result_dict, f, ensure_ascii=False, indent=2)
-    
-    logger.info(f"Results saved to: {output_path}")
-    return output_path
-
-
-def main():
-    """CLI entry point."""
-    parser = argparse.ArgumentParser(
-        description="Run GenPT psychological assessment",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  # Run on CharacterRAG character
-  python -m genpt.experiments.run_assessment \\
-    --source characterrag \\
-    --character-path characters/CharacterRAG/anya_forger/anya_forger_en.txt
-  
-  # Run on AnnaAgent character
-  python -m genpt.experiments.run_assessment \\
-    --source annaagent \\
-    --character-path characters/AnnaAgent/D4_prompts.json \\
-    --character-id test9d8cca9d-4c81-4bb7-96e6-9b0fb6d967fc
-  
-  # Use API instead of local model
-  python -m genpt.experiments.run_assessment \\
-    --source characterrag \\
-    --character-path characters/CharacterRAG/anya_forger/anya_forger_en.txt \\
-    --use-api \\
-    --api-key YOUR_API_KEY
-        """
+    safe_name = result.persona_name.replace(" ", "_").replace("/", "_")
+    filename = f"{safe_name}_{timestamp}.json"
+    return save_results_to_file(
+        result,
+        output_dir / filename,
+        include_responses=include_responses,
     )
-    
-    # Character source
-    parser.add_argument("--source", choices=["characterrag", "annaagent"], 
-                        default="characterrag", help="Character data source")
-    parser.add_argument("--character-path", required=True, 
-                        help="Path to character file/directory")
+
+
+def main() -> None:
+    """Standalone CLI entry point for running a single assessment."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    )
+    parser = argparse.ArgumentParser(description="Run GenPT psychological assessment")
+    parser.add_argument(
+        "--source",
+        choices=["characterrag", "annaagent", "custom"],
+        default="characterrag",
+        help="Persona data source",
+    )
+    parser.add_argument("--character-path", default="", help="Character path or key")
     parser.add_argument("--character-id", help="Character ID (for AnnaAgent)")
-    
-    # Stimuli options
-    parser.add_argument("--num-tat", type=int, default=8, 
-                        help="Number of TAT images (paper default: 8)")
-    parser.add_argument("--num-rorschach", type=int, default=10, 
-                        help="Number of Rorschach cards")
-    parser.add_argument("--num-sct", type=int, default=20, 
-                        help="Number of SCT stems")
-    parser.add_argument("--skip-inquiry", action="store_true",
-                        help="Skip Rorschach inquiry phase")
-    
-    # Model options
-    parser.add_argument("--model", default=EXAMINEE_MODEL_CONFIG.model_name,
-                        help="Examinee model name")
-    parser.add_argument("--use-api", action="store_true",
-                        help="Use API instead of local model")
-    parser.add_argument("--api-base", help="API base URL")
-    parser.add_argument("--api-key", help="API key")
-    
-    # Generation options
-    parser.add_argument("--max-tokens", type=int, default=1024,
-                        help="Max tokens for generation")
-    parser.add_argument("--temperature", type=float, default=0.8,
-                        help="Generation temperature")
-    
-    # Output
-    parser.add_argument("--output-dir", default="./results",
-                        help="Output directory for results")
-    
+    parser.add_argument("--persona-name", help="Persona name (for custom source)")
+    parser.add_argument("--persona-prompt", help="Inline system prompt (for custom source)")
+    parser.add_argument("--persona-file", help="Path to system prompt file (for custom source)")
+    parser.add_argument("--num-tat", type=int, default=8)
+    parser.add_argument("--num-rorschach", type=int, default=10)
+    parser.add_argument("--num-sct", type=int, default=20)
+    parser.add_argument("--skip-inquiry", action="store_true")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--tasks", default="all")
+    parser.add_argument("--prompt-mode", choices=["cot", "json"], default="cot")
+    parser.add_argument("--model", default=None, help="Examinee model name")
+    parser.add_argument("--interpreter-model", default=None, help="Interpreter/Diagnostician model")
+    parser.add_argument("--use-api", action="store_true")
+    parser.add_argument("--api-base", default=None)
+    parser.add_argument("--api-key", default=None)
+    parser.add_argument("--interpreter-api-base", default=None)
+    parser.add_argument("--interpreter-api-key", default=None)
+    parser.add_argument("--enable-thinking", action="store_true")
+    parser.add_argument("--max-tokens", type=int, default=1024)
+    parser.add_argument("--temperature", type=float, default=0.8)
+    parser.add_argument("--output-dir", default="./results")
+    parser.add_argument("--output", dest="output_file", default=None)
+
     args = parser.parse_args()
-    
-    # Build config
+
     config = AssessmentConfig(
         source_type=args.source,
         character_path=args.character_path,
         character_id=args.character_id,
+        persona_name=args.persona_name,
+        persona_prompt=args.persona_prompt,
+        persona_file=args.persona_file,
         num_tat_images=args.num_tat,
         num_rorschach_cards=args.num_rorschach,
         num_sct_stems=args.num_sct,
         include_rorschach_inquiry=not args.skip_inquiry,
-        model_name=args.model,
-        use_api=args.use_api,
+        seed=args.seed,
+        tasks=parse_task_list(args.tasks),
+        prompt_mode=args.prompt_mode,
+        model_name=args.model or EXAMINEE_MODEL_CONFIG.model_name if not args.use_api else args.model,
+        use_api=True if (args.use_api or args.api_base or args.api_key) else None,
         api_base=args.api_base,
         api_key=args.api_key,
+        interpreter_model=args.interpreter_model,
+        interpreter_api_base=args.interpreter_api_base,
+        interpreter_api_key=args.interpreter_api_key,
+        enable_thinking=args.enable_thinking or None,
         max_tokens=args.max_tokens,
         temperature=args.temperature,
-        output_dir=args.output_dir,
+        output_dir=None if args.output_file else args.output_dir,
+        output_file=args.output_file,
     )
-    
-    # Run assessment
+
     result = run_single_assessment(config)
-    
-    # Print summary
-    print("\n" + "="*60)
-    print("ASSESSMENT SUMMARY")
-    print("="*60)
-    print(f"Persona: {result.persona_name}")
-    print(f"Duration: {result.duration_seconds:.1f}s")
-    print(f"TAT Responses: {len(result.tat_responses)}")
-    print(f"Rorschach Responses: {len(result.rorschach_responses)}")
-    print(f"SCT Responses: {len(result.sct_responses)}")
-    
+    print(f"Persona: {result.persona_name} ({result.duration_seconds:.1f}s)")
     if result.diagnosis:
         if result.diagnosis.get("big_five"):
             bf = result.diagnosis["big_five"]
-            print(f"\nBig Five: O={bf.get('O')}, C={bf.get('C')}, E={bf.get('E')}, A={bf.get('A')}, N={bf.get('N')}")
+            print(
+                f"Big Five: O={bf.get('O')}, C={bf.get('C')}, E={bf.get('E')}, "
+                f"A={bf.get('A')}, N={bf.get('N')}"
+            )
         if result.diagnosis.get("mbti"):
             print(f"MBTI: {result.diagnosis['mbti'].get('type')}")
         if result.diagnosis.get("depression"):
-            print(f"Depression Level: {result.diagnosis['depression'].get('level')}")
+            dep = result.diagnosis["depression"]
+            print(f"Depression: {dep.get('level')} ({dep.get('label')})")
         if result.diagnosis.get("suicide"):
-            print(f"Suicide Risk: {result.diagnosis['suicide'].get('level')}")
+            sui = result.diagnosis["suicide"]
+            print(f"Suicide: {sui.get('level')} ({sui.get('label')})")
 
 
 if __name__ == "__main__":

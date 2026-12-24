@@ -80,7 +80,7 @@ class Persona:
     mbti: Optional[str] = None  # e.g., "INTJ"
     
     # Mental health (ground truth)
-    depression_level: Optional[int] = None  # 0-4
+    depression_level: Optional[int] = None  # 0-3
     suicide_risk: Optional[int] = None  # 0-3
     
     # Additional traits
@@ -604,12 +604,41 @@ class Examinee:
         return self._system_messages() + list(self._prefix_history) + list(turns)
     
     @classmethod
+    def from_custom(
+        cls,
+        llm: BaseLLM,
+        name: str,
+        system_prompt: str,
+        description: str = "",
+        generation_config: Optional[GenerationConfig] = None,
+        extra_system_messages: Optional[List[str]] = None,
+        prefix_history: Optional[List["Message"]] = None,
+    ) -> "Examinee":
+        """Create an Examinee from an arbitrary persona name and system prompt."""
+        persona = Persona(
+            name=name,
+            description=description,
+            system_prompt=system_prompt.strip(),
+            source_type="custom",
+            source_id=name.lower().replace(" ", "_"),
+        )
+        return cls(
+            llm,
+            persona,
+            generation_config=generation_config,
+            extra_system_messages=extra_system_messages,
+            prefix_history=prefix_history,
+        )
+
+    @classmethod
     def from_annaagent(
         cls,
         llm: BaseLLM,
         json_path: Union[str, Path],
         character_id: str,
         generation_config: Optional[GenerationConfig] = None,
+        extra_system_messages: Optional[List[str]] = None,
+        prefix_history: Optional[List["Message"]] = None,
     ) -> "Examinee":
         """
         Create Examinee from AnnaAgent character data.
@@ -623,7 +652,13 @@ class Examinee:
         personas = CharacterLoader.load_from_annaagent(json_path, character_id)
         if not personas:
             raise ValueError(f"Character {character_id} not found in {json_path}")
-        return cls(llm, personas[0], generation_config)
+        return cls(
+            llm,
+            personas[0],
+            generation_config=generation_config,
+            extra_system_messages=extra_system_messages,
+            prefix_history=prefix_history,
+        )
     
     @classmethod
     def from_characterrag(
@@ -632,30 +667,49 @@ class Examinee:
         profile_path: Union[str, Path],
         character_name: Optional[str] = None,
         generation_config: Optional[GenerationConfig] = None,
+        extra_system_messages: Optional[List[str]] = None,
+        prefix_history: Optional[List["Message"]] = None,
     ) -> "Examinee":
         """
-        Create Examinee from CharacterRAG profile.
+        Create Examinee from CharacterRAG profile directory or prompt file.
         
-        Args:
-            llm: The LLM model to use
-            profile_path: Path to profile TXT file
-            character_name: Override character name
-            generation_config: Optional generation settings
+        Accepts a character directory (e.g. ``characters/CharacterRAG/anya_forger``),
+        a ``.prompt.txt`` file, or a profile ``.txt`` file alongside a sibling
+        ``.prompt.txt`` file.
         """
         profile_path = Path(profile_path)
-        if profile_path.suffix == ".txt" and profile_path.name.endswith(".prompt.txt"):
+        prompt_path: Optional[Path] = None
+
+        if profile_path.is_dir():
+            for pattern in ("*_en.prompt.txt", "*.prompt.txt", "*_en.txt", "*.txt"):
+                matches = sorted(profile_path.glob(pattern))
+                if matches:
+                    prompt_path = matches[0]
+                    break
+            if prompt_path is None:
+                raise FileNotFoundError(
+                    f"No prompt or profile text file found in directory: {profile_path}"
+                )
+        elif profile_path.name.endswith(".prompt.txt"):
             prompt_path = profile_path
         else:
-            prompt_path = profile_path.with_suffix(".prompt.txt")
-        
+            candidate = profile_path.with_suffix(".prompt.txt")
+            prompt_path = candidate if candidate.exists() else profile_path
+
         if not prompt_path.exists():
             raise FileNotFoundError(
                 f"CharacterRAG prompt not found: {prompt_path}. "
-                "Generate prompts first or pass a .prompt.txt path."
+                "Pass a character directory or a valid .prompt.txt file."
             )
-        
+
         persona = CharacterLoader.load_from_characterrag_prompt(prompt_path, character_name)
-        return cls(llm, persona, generation_config)
+        return cls(
+            llm,
+            persona,
+            generation_config=generation_config,
+            extra_system_messages=extra_system_messages,
+            prefix_history=prefix_history,
+        )
     
     def respond_tat(
         self,

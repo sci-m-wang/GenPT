@@ -10,13 +10,14 @@ SERVED="${4:?served-model-name required}"
 MAX_LEN="${5:-16384}"
 GPU_MEM="${GPU_MEM:-0.85}"
 EXTRA_ARGS="${EXTRA_ARGS:-}"
-LOG_DIR="${LOG_DIR:-/home/aiscuser/GenPT/logs/vllm_ablation}"
+LOG_DIR="${LOG_DIR:-./logs/vllm}"
+PYTHON_BIN="${PYTHON_BIN:-python}"
 mkdir -p "$LOG_DIR"
 
 SAFE_NAME="$(echo "$SERVED" | tr '/' '_')"
 LOG="$LOG_DIR/${SAFE_NAME}_gpu${GPU_ID}_p${PORT}.log"
 
-CUDA_VISIBLE_DEVICES="$GPU_ID" nohup /opt/conda/envs/ptca/bin/python \
+CUDA_VISIBLE_DEVICES="$GPU_ID" nohup "$PYTHON_BIN" \
   -m vllm.entrypoints.openai.api_server \
   --model "$MODEL" \
   --served-model-name "$SERVED" \

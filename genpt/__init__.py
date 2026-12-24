@@ -1,7 +1,5 @@
-# GenPT - Generative Projective Testing Framework
 """
-GenPT: A psychometric framework for LLM psychological assessment
-through projective testing.
+GenPT: Generative Projective Testing for LLM Psychological Assessment.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

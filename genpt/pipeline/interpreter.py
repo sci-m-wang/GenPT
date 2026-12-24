@@ -190,7 +190,7 @@ Output in JSON format:
         """Parse SCORS-G JSON output."""
         scores = {}
         explanations = {}
-        
+
         try:
             # Extract JSON from output
             json_match = re.search(r'\{[\s\S]*\}', output)
@@ -198,14 +198,23 @@ Output in JSON format:
                 data = json.loads(json_match.group())
                 for dim in SCORS_G_DIMENSIONS:
                     if dim in data:
-                        scores[dim] = int(data[dim].get("score", 4))
-                        explanations[dim] = data[dim].get("explanation", "")
-        except (json.JSONDecodeError, KeyError, TypeError):
-            # Default to middle scores if parsing fails
-            for dim in SCORS_G_DIMENSIONS:
+                        raw_entry = data[dim]
+                        if isinstance(raw_entry, dict):
+                            val = int(round(float(raw_entry.get("score", 4))))
+                            expl = str(raw_entry.get("explanation", ""))
+                        else:
+                            val = int(round(float(raw_entry)))
+                            expl = ""
+                        scores[dim] = max(1, min(7, val))
+                        explanations[dim] = expl
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+            pass
+
+        for dim in SCORS_G_DIMENSIONS:
+            if dim not in scores:
                 scores[dim] = 4
-                explanations[dim] = "Unable to parse response"
-        
+                explanations.setdefault(dim, "Default neutral score")
+
         return scores, explanations
     
     # ========================================
@@ -225,6 +234,9 @@ Output in JSON format:
         Returns:
             SRASScore with domain scores and explanations
         """
+        if not responses:
+            return SRASScore()
+
         # First, encode all responses
         encoding = self._encode_rorschach_responses(responses)
         
@@ -443,8 +455,9 @@ Output JSON: {{"score": <0-6>, "explanation": "<reason>"}}"""
             json_match = re.search(r'\{[\s\S]*\}', result)
             if json_match:
                 data = json.loads(json_match.group())
-                return int(data.get("score", 3)), data.get("explanation", "")
-        except (json.JSONDecodeError, ValueError):
+                score = max(0, min(6, int(round(float(data.get("score", 3))))))
+                return score, str(data.get("explanation", ""))
+        except (json.JSONDecodeError, ValueError, TypeError):
             pass
         
         return 3, "Unable to parse response"

@@ -338,12 +338,14 @@ def main():
 
     # Initialize models once
     logger.info(
-        "Initializing Examinee model (VL): %s", EXAMINEE_MODEL_CONFIG.model_path
+        "Initializing Examinee model (VL): %s",
+        EXAMINEE_MODEL_CONFIG.model_path or EXAMINEE_MODEL_CONFIG.model_name,
     )
     examinee_model = create_client_from_config(EXAMINEE_MODEL_CONFIG)
 
     logger.info(
-        "Initializing Interpreter model (text): %s", INTERPRETER_MODEL_CONFIG.model_path
+        "Initializing Interpreter model (text): %s",
+        INTERPRETER_MODEL_CONFIG.model_path or INTERPRETER_MODEL_CONFIG.model_name,
     )
     interpreter_model = create_client_from_config(INTERPRETER_MODEL_CONFIG)
 

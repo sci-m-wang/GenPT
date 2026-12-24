@@ -2,7 +2,6 @@
 GenPT Configuration Module
 
 Contains global settings, constants, and paths for the GenPT framework.
-Aligned with the GenPT paper (6267_GenPT_Beyond_Self_Report).
 """
 
 from pathlib import Path
@@ -38,7 +37,8 @@ ANNAAGENT_DATA_PATH = ANNAAGENT_DIR / "D4_prompts_with_labels.json"
 
 import os
 
-MODELS_DIR = Path(os.environ.get("GENPT_MODELS_DIR", "/home/aiscuser/models"))
+_MODELS_DIR_ENV = os.environ.get("GENPT_MODELS_DIR")
+MODELS_DIR = Path(_MODELS_DIR_ENV) if _MODELS_DIR_ENV else Path("./models")
 
 
 @dataclass
@@ -61,20 +61,32 @@ class ModelConfig:
     enable_thinking: bool = False
 
 
-# Examinee: Qwen3-VL-8B-Instruct (multimodal for TAT images + Rorschach inkblots)
+# Examinee: multimodal model for TAT images + Rorschach inkblots + SCT text
 EXAMINEE_MODEL_CONFIG = ModelConfig(
-    model_name="Qwen/Qwen3-VL-8B-Instruct",
-    model_path=str(MODELS_DIR / "Qwen" / "Qwen3-VL-8B-Instruct"),
+    model_name=os.environ.get("GENPT_EXAMINEE_MODEL", "Qwen/Qwen3-VL-8B-Instruct"),
+    model_path=str(MODELS_DIR / "Qwen" / "Qwen3-VL-8B-Instruct") if _MODELS_DIR_ENV else None,
+    api_base=os.environ.get("GENPT_API_BASE") or os.environ.get("OPENAI_BASE_URL"),
+    api_key=os.environ.get("GENPT_API_KEY") or os.environ.get("OPENAI_API_KEY"),
     is_multimodal=True,
     enable_thinking=False,
 )
 
-# Interpreter & Diagnostician: Qwen3-8B (text-only, thinking enabled)
+# Interpreter & Diagnostician: text model for scoring and psychological prediction
 INTERPRETER_MODEL_CONFIG = ModelConfig(
-    model_name="Qwen/Qwen3-8B",
-    model_path=str(MODELS_DIR / "Qwen" / "Qwen3-8B"),
+    model_name=os.environ.get("GENPT_INTERPRETER_MODEL", "Qwen/Qwen3-8B"),
+    model_path=str(MODELS_DIR / "Qwen" / "Qwen3-8B") if _MODELS_DIR_ENV else None,
+    api_base=(
+        os.environ.get("GENPT_INTERPRETER_API_BASE")
+        or os.environ.get("GENPT_API_BASE")
+        or os.environ.get("OPENAI_BASE_URL")
+    ),
+    api_key=(
+        os.environ.get("GENPT_INTERPRETER_API_KEY")
+        or os.environ.get("GENPT_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+    ),
     is_multimodal=False,
-    enable_thinking=True,
+    enable_thinking=os.environ.get("GENPT_ENABLE_THINKING", "").lower() in ("1", "true", "yes"),
 )
 
 DEFAULT_MODEL_CONFIG = EXAMINEE_MODEL_CONFIG
